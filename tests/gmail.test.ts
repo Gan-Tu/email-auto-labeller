@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { Gmail, findLabel } from "../server/gmail";
+import { Gmail, GmailError, findLabel } from "../server/gmail";
 import { encrypt, decrypt } from "../server/crypto";
 import type { Account, Message } from "../server/types";
 process.env.TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 8).toString("base64");
@@ -10,7 +10,7 @@ const account = {
   clientType: "web",
   refreshToken: encrypt("refresh", "a@example.com"),
 } as Account;
-describe("Complete thread gate", () => {
+describe("Thread classification context", () => {
   it("reads later messages and truncates oversized context instead of skipping", async () => {
     const gmail = new Gmail(account);
     const bodies = vi
@@ -67,8 +67,78 @@ describe("Complete thread gate", () => {
     expect(context).toHaveLength(2);
     expect(context[0].bodies).toEqual(["Hello", "Hiring you"]);
   });
-  it("refuses partial or missing message bodies", async () => {
+  it.each([
+    undefined,
+    {},
+    { mimeType: "text/plain", body: { size: 200 } },
+    {
+      mimeType: "text/plain",
+      body: { data: Buffer.from("partial").toString("base64url"), size: 200 },
+    },
+    {
+      mimeType: "text/plain",
+      body: { data: Buffer.from("  ").toString("base64url") },
+    },
+    {
+      mimeType: "text/plain",
+      body: { data: Buffer.from([0xff]).toString("base64url") },
+    },
+  ])(
+    "uses headers when the body is missing or unreadable: %j",
+    async (payload) => {
+      const gmail = new Gmail(account);
+      const context = await gmail.fullContext(
+        {
+          id: "t",
+          messages: [
+            {
+              id: "1",
+              threadId: "t",
+              internalDate: "1",
+              payload: {
+                ...payload,
+                headers: [
+                  { name: "Subject", value: "Order #MANTA909922 confirmed" },
+                ],
+              },
+            },
+            {
+              id: "2",
+              threadId: "t",
+              internalDate: "2",
+              payload: {
+                mimeType: "text/plain",
+                body: {
+                  data: Buffer.from("Your order has shipped.").toString(
+                    "base64url",
+                  ),
+                },
+              },
+            },
+          ],
+        },
+        "1",
+      );
+      expect(context[0]).toMatchObject({
+        id: "1",
+        subject: "Order #MANTA909922 confirmed",
+        bodies: [],
+      });
+      expect(context[1].bodies).toEqual(["Your order has shipped."]);
+    },
+  );
+  it("keeps a message with no payload in the context", async () => {
     const gmail = new Gmail(account);
+    expect(
+      await gmail.fullContext(
+        { id: "t", messages: [{ id: "1", threadId: "t" }] },
+        "1",
+      ),
+    ).toMatchObject([{ id: "1", bodies: [] }]);
+  });
+  it("propagates attachment API failures so they can be retried", async () => {
+    const gmail = new Gmail(account);
+    vi.spyOn(gmail, "request").mockRejectedValue(new GmailError(503));
     await expect(
       gmail.fullContext({
         id: "t",
@@ -76,12 +146,14 @@ describe("Complete thread gate", () => {
           {
             id: "1",
             threadId: "t",
-            internalDate: "1",
-            payload: { mimeType: "text/plain", body: { size: 200 } },
+            payload: {
+              mimeType: "text/plain",
+              body: { attachmentId: "body" },
+            },
           },
         ],
       }),
-    ).rejects.toThrow("Complete body unavailable");
+    ).rejects.toThrow(GmailError);
   });
   it("adds only a label, leaving UNREAD untouched", async () => {
     const gmail = new Gmail(account);

@@ -252,6 +252,26 @@ beforeEach(() => {
   });
 });
 describe("Durable independent classification", () => {
+  it("classifies subject-only context and applies matching rules", async () => {
+    state.rules.push(makeRule("finance", "L2"));
+    const context = [
+      { id: "m", subject: "Order #MANTA909922 confirmed", bodies: [] },
+    ];
+    state.fullContext.mockResolvedValueOnce(context);
+    const work = job();
+    await processJob(new Gmail(state.account as any), work);
+    expect(state.classify).toHaveBeenCalledWith(
+      work.email,
+      context,
+      state.rules,
+      "m",
+      expect.any(Number),
+    );
+    expect(state.decisions.get("m:work:1")?.outcome).toBe("labeled");
+    expect(state.decisions.get("m:finance:1")?.outcome).toBe("labeled");
+    expect(work.status).toBe("complete");
+  });
+
   it("persists discovery before cursor advance even when inference fails", async () => {
     state.classify.mockRejectedValue(new Error("Decisions unavailable"));
     expect(await syncAccount(state.account.email)).toMatchObject({ failed: 1 });

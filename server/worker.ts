@@ -1,4 +1,4 @@
-import { Gmail, GmailError, GmailContentError, header } from "./gmail.js";
+import { Gmail, GmailError, header } from "./gmail.js";
 import { classifyRules, NO_MATCH } from "./classifier.js";
 import { config } from "./config.js";
 import { forwardMessage } from "./forward.js";
@@ -622,51 +622,37 @@ export async function processJob(
     }
   }
   if (toClassify.length) {
-    let context: unknown[] | undefined;
+    const context = await gmail.fullContext(thread!, job.messageId);
     try {
-      context = await gmail.fullContext(thread!, job.messageId);
-    } catch (error) {
-      if (!(error instanceof GmailContentError)) throw error;
-      for (const execution of toClassify)
-        await completeExecution(execution, {
-          ...decisionFor(execution),
-          reason: "Complete body unavailable",
-        });
-    }
-    if (context) {
-      try {
-        const results = await classifyRules(
-          job.email,
-          context,
-          toClassify.map((e) => e.rule),
-          job.messageId,
-          deadline,
-        );
-        for (const execution of toClassify) {
-          const prediction = results.get(execution.rule.id);
-          if (!prediction || prediction instanceof Error) {
-            await failExecution(
-              execution,
-              prediction ?? new Error("Missing classification"),
-            );
-            continue;
-          }
-          const decided = {
-            ...execution,
-            prediction,
-            status: "decided" as const,
-            lastError: null,
-          };
-          // Persist before changing in-memory state: a failed write must never permit an action.
-          await saveExecution(decided);
-          Object.assign(execution, decided);
+      const results = await classifyRules(
+        job.email,
+        context,
+        toClassify.map((e) => e.rule),
+        job.messageId,
+        deadline,
+      );
+      for (const execution of toClassify) {
+        const prediction = results.get(execution.rule.id);
+        if (!prediction || prediction instanceof Error) {
+          await failExecution(
+            execution,
+            prediction ?? new Error("Missing classification"),
+          );
+          continue;
         }
-      } catch (error) {
-        for (const execution of toClassify.filter(
-          (e) => e.status === "pending",
-        ))
-          await failExecution(execution, error);
+        const decided = {
+          ...execution,
+          prediction,
+          status: "decided" as const,
+          lastError: null,
+        };
+        // Persist before changing in-memory state: a failed write must never permit an action.
+        await saveExecution(decided);
+        Object.assign(execution, decided);
       }
+    } catch (error) {
+      for (const execution of toClassify.filter((e) => e.status === "pending"))
+        await failExecution(execution, error);
     }
   }
   const freshLabels = executions.some((e) => e.status === "decided")

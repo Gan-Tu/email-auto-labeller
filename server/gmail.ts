@@ -245,10 +245,14 @@ export class Gmail {
     for (const m of [...thread.messages].sort(
       (a, b) => Number(a.internalDate) - Number(b.internalDate),
     )) {
-      if (!m.payload) throw new GmailContentError("Complete body unavailable");
-      const bodies = await this.textPart(m.id, m.payload);
-      if (!bodies.some((t) => t.trim()))
-        throw new GmailContentError("Complete body unavailable");
+      let bodies: string[] = [];
+      try {
+        if (m.payload) bodies = await this.textPart(m.id, m.payload);
+      } catch (error) {
+        // Unreadable content falls back to headers; API failures still retry.
+        if (!(error instanceof GmailContentError)) throw error;
+      }
+      if (!bodies.some((text) => text.trim())) bodies = [];
       const item = {
         id: m.id,
         threadId: m.threadId,
