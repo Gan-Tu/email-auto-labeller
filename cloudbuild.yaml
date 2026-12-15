@@ -47,7 +47,8 @@ steps:
       - |
         service_url="$$(gcloud run services describe '${_SERVICE_NAME}' --project='$PROJECT_ID' --region='${_REGION}' --format='value(status.url)')"
         export SERVICE_URL="$$service_url" EXPECTED_RELEASE='$COMMIT_SHA'
-        python3 - <<'PY'
+        python_bin="$$(gcloud info --format='value(basic.python_location)')"
+        "$$python_bin" - <<'PY'
         import json, os, urllib.request
         with urllib.request.urlopen(os.environ['SERVICE_URL'] + '/health', timeout=30) as response:
             health = json.load(response)
